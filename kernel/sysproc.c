@@ -38,17 +38,25 @@ sys_wait(void)
   return wait(p);
 }
 
+// [6.S081 LAB lazy] 惰性版 sbrk:只调整进程"逻辑大小" p->sz,并不真的分配物理内存。
+// 真正的分配推迟到进程第一次访问那块地址、触发缺页时才做(见 trap.c 的 lazy_alloc)。
 uint64
 sys_sbrk(void)
 {
   int addr;
   int n;
+  struct proc *p = myproc();
 
   if(argint(0, &n) < 0)
     return -1;
-  addr = myproc()->sz;
-  if(growproc(n) < 0)
-    return -1;
+  addr = p->sz;
+
+  if(n < 0){
+    // 缩小内存:这部分要立刻真正释放(可能有页从未分配过,uvmdealloc 已能容错)。
+    uvmdealloc(p->pagetable, p->sz, p->sz + n);
+  }
+  // 增长:仅仅把 sz 变大,不 kalloc、不 mappages——这就是"惰性"。
+  p->sz += n;
   return addr;
 }
 

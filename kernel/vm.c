@@ -3,6 +3,8 @@
 #include "memlayout.h"
 #include "elf.h"
 #include "riscv.h"
+#include "spinlock.h"   // [6.S081 LAB lazy] lazy_alloc 要用 myproc()
+#include "proc.h"       // [6.S081 LAB lazy] 需要 struct proc 完整定义
 #include "defs.h"
 #include "fs.h"
 
@@ -88,6 +90,36 @@ walk(pagetable_t pagetable, uint64 va, int alloc)
   return &pagetable[PX(0, va)];
 }
 
+// [6.S081 LAB lazy · 惰性分配的核心]
+// 试着为当前进程"按需"分配包含 va 的那一页。
+// 什么样的 va 才该分配?——落在 [栈顶, p->sz) 这个"逻辑上已 sbrk、但还没真正分配"的
+// 区间内。返回 0 表示成功(页已映射好),返回 -1 表示这是个非法地址(应杀掉进程)。
+// 缺页中断(trap.c)和内核访问用户惰性内存(walkaddr)都会调用它。
+int
+lazy_alloc(uint64 va)
+{
+  struct proc *p = myproc();
+
+  // 超过进程当前大小 → 越界访问,非法
+  if(va >= p->sz)
+    return -1;
+  // 落在用户栈下方(含守护页)→ 栈溢出/野指针,非法。
+  // 堆是往高地址长的,一定在栈指针之上;低于栈指针的惰性缺页只能是非法访问。
+  if(va < PGROUNDDOWN(p->trapframe->sp))
+    return -1;
+
+  va = PGROUNDDOWN(va);
+  char *mem = kalloc();
+  if(mem == 0)
+    return -1;               // 物理内存耗尽
+  memset(mem, 0, PGSIZE);
+  if(mappages(p->pagetable, va, PGSIZE, (uint64)mem, PTE_W|PTE_X|PTE_R|PTE_U) != 0){
+    kfree(mem);
+    return -1;
+  }
+  return 0;
+}
+
 // Look up a virtual address, return the physical address,
 // or 0 if not mapped.
 // Can only be used to look up user pages.
@@ -101,10 +133,16 @@ walkaddr(pagetable_t pagetable, uint64 va)
     return 0;
 
   pte = walk(pagetable, va, 0);
-  if(pte == 0)
-    return 0;
-  if((*pte & PTE_V) == 0)
-    return 0;
+  // [6.S081 LAB lazy] 内核要访问某个用户地址,但它还是"惰性未分配"的页
+  // (例如 read() 把数据写进一块刚 sbrk 出来、还没碰过的缓冲区)。
+  // 这里当场把它分配出来,再重新 walk 一次。
+  if(pte == 0 || (*pte & PTE_V) == 0){
+    if(lazy_alloc(va) < 0)
+      return 0;
+    pte = walk(pagetable, va, 0);
+    if(pte == 0)
+      return 0;
+  }
   if((*pte & PTE_U) == 0)
     return 0;
   pa = PTE2PA(*pte);
@@ -180,10 +218,12 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
     panic("uvmunmap: not aligned");
 
   for(a = va; a < va + npages*PGSIZE; a += PGSIZE){
+    // [6.S081 LAB lazy] 惰性分配下,[0,sz) 里有些页可能从未被真正分配。
+    // 释放时遇到"没有页表项 / 未映射"的页,跳过即可,不能像原版那样 panic。
     if((pte = walk(pagetable, a, 0)) == 0)
-      panic("uvmunmap: walk");
+      continue;
     if((*pte & PTE_V) == 0)
-      panic("uvmunmap: not mapped");
+      continue;
     if(PTE_FLAGS(*pte) == PTE_V)
       panic("uvmunmap: not a leaf");
     if(do_free){
@@ -314,10 +354,11 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
+    // [6.S081 LAB lazy] fork 复制父进程内存时,同样跳过尚未分配的惰性页。
     if((pte = walk(old, i, 0)) == 0)
-      panic("uvmcopy: pte should exist");
+      continue;
     if((*pte & PTE_V) == 0)
-      panic("uvmcopy: page not present");
+      continue;
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
     if((mem = kalloc()) == 0)

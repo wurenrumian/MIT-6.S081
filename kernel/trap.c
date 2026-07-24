@@ -67,6 +67,12 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
+  } else if(r_scause() == 13 || r_scause() == 15){
+    // [6.S081 LAB lazy] 缺页异常:13=读取缺页,15=写入缺页。
+    // stval 寄存器里是引发缺页的那个虚拟地址。尝试惰性分配;
+    // 若地址非法(越界/栈下方/内存耗尽),lazy_alloc 返回 -1,杀掉进程。
+    if(lazy_alloc(r_stval()) < 0)
+      p->killed = 1;
   } else {
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
     printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());
