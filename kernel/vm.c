@@ -305,34 +305,71 @@ uvmfree(pagetable_t pagetable, uint64 sz)
 // physical memory.
 // returns 0 on success, -1 on failure.
 // frees any allocated pages on failure.
+// [6.S081 LAB cow] fork 时不再逐页复制,而是父子共享同一批物理页:
+// 把两边的 PTE 都改成"只读 + 打上 COW 标记",物理页引用计数 +1。
+// 任何一方真正写入时,才触发缺页、复制出私有副本(见 cowfault)。
 int
 uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
 {
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
       panic("uvmcopy: pte should exist");
     if((*pte & PTE_V) == 0)
       panic("uvmcopy: page not present");
+
+    // 父进程这份映射:去掉可写位,加上 COW 标记(它现在也是只读共享了)。
+    *pte = (*pte & ~PTE_W) | PTE_COW;
+
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
+    // 子进程映射到同一物理页(同样只读 + COW)。
+    if(mappages(new, i, PGSIZE, pa, flags) != 0){
       goto err;
     }
+    kincref(pa);   // 这个物理页多了一个使用者
   }
   return 0;
 
  err:
   uvmunmap(new, 0, i / PGSIZE, 1);
   return -1;
+}
+
+// [6.S081 LAB cow] 处理一次写时复制:为 va 所在页复制出一份私有可写副本。
+// 缺页中断(trap.c)和内核往用户内存写数据(copyout)都会调用它。
+// 返回 0 成功;返回 -1 表示这是非法写(不是 COW 页)或内存耗尽,应杀掉进程。
+int
+cowfault(pagetable_t pagetable, uint64 va)
+{
+  if(va >= MAXVA)
+    return -1;
+
+  pte_t *pte = walk(pagetable, va, 0);
+  if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0)
+    return -1;
+  if((*pte & PTE_COW) == 0)
+    return -1;   // 写一个非 COW 的只读页 → 真的是非法访问
+
+  uint64 pa = PTE2PA(*pte);
+  uint flags = (PTE_FLAGS(*pte) & ~PTE_COW) | PTE_W;  // 恢复可写、去掉 COW
+
+  char *mem = kalloc();
+  if(mem == 0)
+    return -1;
+  memmove(mem, (char*)pa, PGSIZE);   // 把共享页的内容复制到新页
+
+  // 用新页替换旧映射:先清空 PTE 再 mappages,避免触发 remap panic。
+  *pte = 0;
+  if(mappages(pagetable, PGROUNDDOWN(va), PGSIZE, (uint64)mem, flags) != 0){
+    kfree(mem);
+    return -1;
+  }
+  kfree((void*)pa);  // 旧共享页少一个使用者(引用计数 -1,到 0 才真正回收)
+  return 0;
 }
 
 // mark a PTE invalid for user access.
@@ -358,6 +395,18 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 
   while(len > 0){
     va0 = PGROUNDDOWN(dstva);
+
+    // [6.S081 LAB cow] 内核往用户内存写数据时,如果目标是 COW 共享页,
+    // 必须先复制出私有副本再写——否则会写坏其它进程还在共享的那一页。
+    // (内核直接写不会触发缺页,所以这里要主动检查。)
+    // 注意:先判 va0 < MAXVA,否则 walk 会对非法大地址 panic(copyout 测试会故意传坏地址)。
+    pte_t *pte;
+    if(va0 < MAXVA && (pte = walk(pagetable, va0, 0)) != 0 &&
+       (*pte & PTE_V) && (*pte & PTE_COW)){
+      if(cowfault(pagetable, va0) < 0)
+        return -1;
+    }
+
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0)
       return -1;

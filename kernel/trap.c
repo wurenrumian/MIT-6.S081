@@ -67,6 +67,11 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
+  } else if(r_scause() == 15){
+    // [6.S081 LAB cow] 写缺页(store page fault):很可能是写一个 COW 共享页。
+    // cowfault 会复制出私有副本并恢复可写;若不是 COW 页(真非法写),返回 -1 杀进程。
+    if(cowfault(p->pagetable, r_stval()) < 0)
+      p->killed = 1;
   } else {
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
     printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());
