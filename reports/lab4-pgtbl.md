@@ -108,3 +108,29 @@ python3 ./grade-lab-pgtbl   # 约需 1 分多钟(usertests)
 == Test time == time: OK
 Score: 66/66
 ```
+
+---
+
+## 附:学习增强
+
+### 前置知识(动手前先弄懂)
+- **Sv39 三级页表**与 `walk` 的工作原理(这是全 lab 的地基)。
+- PTE 标志位、`PTE2PA`/`PA2PTE` 宏、地址布局(memlayout:PLIC/CLINT/内核在哪)。
+- 全局内核页表(kvminit)是怎么"直映射"设备和内核的。
+- (通用材料见 master 分支 `reports/术语与概念速查表.md` 第 1 节。)
+
+### 常见报错与排查
+| 现象 | 原因 | 排查 |
+|------|------|------|
+| `panic: remap` | 往已映射的 va 又 mappages | 镜像用户映射时**直接写 PTE**(不用 mappages),或先清后映 |
+| `panic: freewalk: leaf` | 释放内核页表时把叶子(共享物理页)当页表页 | `proc_freekernelpt` 只回收页表页,**不 free 叶子物理页** |
+| virtio 磁盘 DMA 时 panic | `kvmpa` 还在查全局内核页表,但内核栈只在进程内核页表里 | 把 kvmpa 改成 `walk(myproc()->kernelpt, ...)` |
+| `usertests sbrkmuch` 崩 | 用户内存长到 PLIC 之上,和设备映射撞车 | `growproc` 加 `if(PGROUNDUP(sz+n) >= PLIC) return -1;` |
+| 启动就 fault | 进程内核页表映射了 CLINT,和用户低地址冲突 | `proc_kpagetable` **不要映射 CLINT** |
+
+### 易错点自查清单
+- [ ] 进程内核页表**不映射 CLINT**(它的地址落在用户区)。
+- [ ] `scheduler` 切进程前 `w_satp(kernelpt)+sfence`,切回时 `kvminithart()`。
+- [ ] 内核栈的分配/映射搬进 `allocproc`(映射进进程内核页表);`procinit` 去掉。
+- [ ] 镜像用户映射(u2kvmcopy)要**清 PTE_U**(S 模式才能访问)。
+- [ ] `growproc` 增长时限制用户地址 < PLIC。
