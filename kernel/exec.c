@@ -116,6 +116,14 @@ exec(char *path, char **argv)
   p->trapframe->sp = sp; // initial stack pointer
   proc_freepagetable(oldpagetable, oldsz);
 
+  // [6.S081 LAB pgtbl · 任务3] 新镜像装好后,把用户 [0, sz) 的映射同步进本进程内核页表,
+  // 这样后续 copyin 才能在内核页表里直接访问这些用户地址。
+  u2kvmcopy(p->pagetable, p->kernelpt, 0, p->sz);
+
+  // [6.S081 LAB pgtbl · 任务1] 只给第一个进程打印一次页表,便于观察地址空间布局。
+  if(p->pid == 1)
+    vmprint(p->pagetable);
+
   return argc; // this ends up in a0, the first argument to main(argc, argv)
 
  bad:

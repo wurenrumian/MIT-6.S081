@@ -3,8 +3,16 @@
 #include "memlayout.h"
 #include "elf.h"
 #include "riscv.h"
+#include "spinlock.h"   // [6.S081 LAB pgtbl] kvmpa 要访问 myproc()->kernelpt
+#include "proc.h"       // [6.S081 LAB pgtbl] 需要 struct proc 的完整定义
 #include "defs.h"
 #include "fs.h"
+
+// [6.S081 LAB pgtbl] copyin/copyinstr 的"新实现",定义在 kernel/vmcopyin.c。
+// 有了每进程内核页表(内含用户地址映射),内核可以直接解引用用户地址,
+// 不必再手动 walk 用户页表。这两个函数还顺便统计调用次数供 stats 程序读取。
+int copyin_new(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len);
+int copyinstr_new(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max);
 
 /*
  * the kernel's page table.
@@ -54,6 +62,34 @@ kvminithart()
 {
   w_satp(MAKE_SATP(kernel_pagetable));
   sfence_vma();
+}
+
+// [6.S081 LAB pgtbl · 任务1:打印页表]
+// 递归打印一棵 Sv39 页表。level 表示当前层级(顶层从 1 开始),
+// 每深一层多缩进一个 " .."。只有 PTE_V 有效的项才打印。
+// 若某项没有 R/W/X 权限位,说明它指向下一级页表(不是叶子),继续递归。
+static void
+vmprint_level(pagetable_t pagetable, int level)
+{
+  for(int i = 0; i < 512; i++){
+    pte_t pte = pagetable[i];
+    if(pte & PTE_V){
+      for(int j = 0; j < level; j++)
+        printf(" ..");
+      printf("%d: pte %p pa %p\n", i, pte, PTE2PA(pte));
+      // 非叶子(没有 R/W/X)→ 指向下一级页表,递归打印
+      if((pte & (PTE_R | PTE_W | PTE_X)) == 0)
+        vmprint_level((pagetable_t)PTE2PA(pte), level + 1);
+    }
+  }
+}
+
+// 打印整棵页表。exec 里对第一个进程(pid==1)调用一次,用于观察进程地址空间布局。
+void
+vmprint(pagetable_t pagetable)
+{
+  printf("page table %p\n", pagetable);
+  vmprint_level(pagetable, 1);
 }
 
 // Return the address of the PTE in page table pagetable
@@ -121,6 +157,76 @@ kvmmap(uint64 va, uint64 pa, uint64 sz, int perm)
     panic("kvmmap");
 }
 
+// [6.S081 LAB pgtbl · 任务2:每进程内核页表]
+// 和 kvmmap 一样,但作用于任意给定的内核页表 kpt(而非全局那张)。
+void
+kvmmap_pgtbl(pagetable_t kpt, uint64 va, uint64 pa, uint64 sz, int perm)
+{
+  if(mappages(kpt, va, sz, pa, perm) != 0)
+    panic("kvmmap_pgtbl");
+}
+
+// 新建一张"进程私有的内核页表",内容和全局内核页表几乎一样:
+// 映射 UART、virtio、PLIC、内核代码/数据、trampoline。
+// 关键区别:不映射 CLINT——CLINT 只在启动/机器模式用到,而它的地址(0x2000000)
+// 落在用户地址范围内,若映射进来,用户内存长到那儿就会和它撞车。省掉它,
+// 用户地址就能一路长到 PLIC 之下都不冲突。
+pagetable_t
+proc_kpagetable(void)
+{
+  pagetable_t kpt = (pagetable_t) kalloc();
+  if(kpt == 0)
+    return 0;
+  memset(kpt, 0, PGSIZE);
+
+  kvmmap_pgtbl(kpt, UART0, UART0, PGSIZE, PTE_R | PTE_W);
+  kvmmap_pgtbl(kpt, VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W);
+  // 故意不映射 CLINT(见上)
+  kvmmap_pgtbl(kpt, PLIC, PLIC, 0x400000, PTE_R | PTE_W);
+  kvmmap_pgtbl(kpt, KERNBASE, KERNBASE, (uint64)etext - KERNBASE, PTE_R | PTE_X);
+  kvmmap_pgtbl(kpt, (uint64)etext, (uint64)etext, PHYSTOP - (uint64)etext, PTE_R | PTE_W);
+  kvmmap_pgtbl(kpt, TRAMPOLINE, (uint64)trampoline, PGSIZE, PTE_R | PTE_X);
+  return kpt;
+}
+
+// 释放进程私有内核页表:只回收"页表本身占用的页",绝不回收它映射到的物理页
+// (那些是设备寄存器、内核代码等共享资源,回收就闯大祸了)。
+// 叶子项直接清零跳过;非叶子项递归下去,最后释放本层页表页。
+void
+proc_freekernelpt(pagetable_t kpt)
+{
+  for(int i = 0; i < 512; i++){
+    pte_t pte = kpt[i];
+    if(pte & PTE_V){
+      kpt[i] = 0;
+      if((pte & (PTE_R | PTE_W | PTE_X)) == 0)
+        proc_freekernelpt((pagetable_t)PTE2PA(pte));
+    }
+  }
+  kfree((void*)kpt);
+}
+
+// [6.S081 LAB pgtbl · 任务3:简化 copyin]
+// 把用户页表 upt 中 [start, sz) 范围内的叶子映射"镜像"进进程内核页表 kpt,
+// 让内核在自己的页表里也能按同样的虚拟地址访问到用户内存。
+// 关键:镜像时清掉 PTE_U 位——否则在 S 模式下 CPU 不允许访问带 U 标志的页。
+// 直接写 PTE(而非 mappages)是有意为之:范围可能与上次镜像重叠,直接覆盖不报 remap。
+void
+u2kvmcopy(pagetable_t upt, pagetable_t kpt, uint64 start, uint64 sz)
+{
+  pte_t *pte_from, *pte_to;
+
+  for(uint64 va = PGROUNDUP(start); va < sz; va += PGSIZE){
+    if((pte_from = walk(upt, va, 0)) == 0)
+      panic("u2kvmcopy: 源用户 PTE 不存在");
+    if((pte_to = walk(kpt, va, 1)) == 0)
+      panic("u2kvmcopy: 目标内核 PTE 分配失败");
+    uint64 pa = PTE2PA(*pte_from);
+    uint flags = PTE_FLAGS(*pte_from) & ~PTE_U;  // 去掉 U,S 模式才能访问
+    *pte_to = PA2PTE(pa) | flags;
+  }
+}
+
 // translate a kernel virtual address to
 // a physical address. only needed for
 // addresses on the stack.
@@ -131,8 +237,10 @@ kvmpa(uint64 va)
   uint64 off = va % PGSIZE;
   pte_t *pte;
   uint64 pa;
-  
-  pte = walk(kernel_pagetable, va, 0);
+
+  // [6.S081 LAB pgtbl] 内核栈现在只映射在"当前进程的内核页表"里(不在全局那张),
+  // 所以这里要用 myproc()->kernelpt 来翻译,否则 virtio 磁盘 DMA 时会 panic。
+  pte = walk(myproc()->kernelpt, va, 0);
   if(pte == 0)
     panic("kvmpa");
   if((*pte & PTE_V) == 0)
@@ -376,67 +484,21 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 // Copy from user to kernel.
 // Copy len bytes to dst from virtual address srcva in a given page table.
 // Return 0 on success, -1 on error.
+// [6.S081 LAB pgtbl · 任务3] 直接转调 copyin_new。因为用户内存已镜像进当前
+// 内核页表,copyin_new 只需一次 memmove 即可,不必再逐页 walk 用户页表。
 int
 copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
 {
-  uint64 n, va0, pa0;
-
-  while(len > 0){
-    va0 = PGROUNDDOWN(srcva);
-    pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0)
-      return -1;
-    n = PGSIZE - (srcva - va0);
-    if(n > len)
-      n = len;
-    memmove(dst, (void *)(pa0 + (srcva - va0)), n);
-
-    len -= n;
-    dst += n;
-    srcva = va0 + PGSIZE;
-  }
-  return 0;
+  return copyin_new(pagetable, dst, srcva, len);
 }
 
 // Copy a null-terminated string from user to kernel.
 // Copy bytes to dst from virtual address srcva in a given page table,
 // until a '\0', or max.
 // Return 0 on success, -1 on error.
+// [6.S081 LAB pgtbl · 任务3] 同理转调 copyinstr_new。
 int
 copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 {
-  uint64 n, va0, pa0;
-  int got_null = 0;
-
-  while(got_null == 0 && max > 0){
-    va0 = PGROUNDDOWN(srcva);
-    pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0)
-      return -1;
-    n = PGSIZE - (srcva - va0);
-    if(n > max)
-      n = max;
-
-    char *p = (char *) (pa0 + (srcva - va0));
-    while(n > 0){
-      if(*p == '\0'){
-        *dst = '\0';
-        got_null = 1;
-        break;
-      } else {
-        *dst = *p;
-      }
-      --n;
-      --max;
-      p++;
-      dst++;
-    }
-
-    srcva = va0 + PGSIZE;
-  }
-  if(got_null){
-    return 0;
-  } else {
-    return -1;
-  }
+  return copyinstr_new(pagetable, dst, srcva, max);
 }

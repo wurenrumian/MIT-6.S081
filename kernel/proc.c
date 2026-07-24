@@ -30,16 +30,8 @@ procinit(void)
   initlock(&pid_lock, "nextpid");
   for(p = proc; p < &proc[NPROC]; p++) {
       initlock(&p->lock, "proc");
-
-      // Allocate a page for the process's kernel stack.
-      // Map it high in memory, followed by an invalid
-      // guard page.
-      char *pa = kalloc();
-      if(pa == 0)
-        panic("kalloc");
-      uint64 va = KSTACK((int) (p - proc));
-      kvmmap(va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
-      p->kstack = va;
+      // [6.S081 LAB pgtbl] 内核栈的分配与映射已移到 allocproc:
+      // 现在每个进程有自己的内核页表,栈要映射进各自的页表,而不是全局那张。
   }
   kvminithart();
 }
@@ -121,6 +113,23 @@ found:
     return 0;
   }
 
+  // [6.S081 LAB pgtbl · 任务2] 为本进程建一张私有内核页表。
+  p->kernelpt = proc_kpagetable();
+  if(p->kernelpt == 0){
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
+
+  // [6.S081 LAB pgtbl · 任务2] 分配内核栈,并映射进"本进程的内核页表"。
+  // 必须在下面设置 context.sp 之前完成,因为 sp 依赖 p->kstack。
+  char *pa = kalloc();
+  if(pa == 0)
+    panic("kalloc");
+  uint64 va = KSTACK((int)(p - proc));
+  kvmmap_pgtbl(p->kernelpt, va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
+  p->kstack = va;
+
   // Set up new context to start executing at forkret,
   // which returns to user space.
   memset(&p->context, 0, sizeof(p->context));
@@ -142,6 +151,17 @@ freeproc(struct proc *p)
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
+
+  // [6.S081 LAB pgtbl · 任务2] 释放内核栈和私有内核页表。
+  // 顺序:先释放内核栈的物理页(它只映射在 kernelpt 里),
+  // 再回收内核页表本身(proc_freekernelpt 只回收页表页,不动被映射的物理页)。
+  if(p->kstack)
+    uvmunmap(p->kernelpt, p->kstack, 1, 1);  // do_free=1:连同物理页一起释放
+  p->kstack = 0;
+  if(p->kernelpt)
+    proc_freekernelpt(p->kernelpt);
+  p->kernelpt = 0;
+
   p->sz = 0;
   p->pid = 0;
   p->parent = 0;
@@ -221,6 +241,9 @@ userinit(void)
   uvminit(p->pagetable, initcode, sizeof(initcode));
   p->sz = PGSIZE;
 
+  // [6.S081 LAB pgtbl · 任务3] 把第一个进程的用户映射同步进它的内核页表。
+  u2kvmcopy(p->pagetable, p->kernelpt, 0, p->sz);
+
   // prepare for the very first "return" from kernel to user.
   p->trapframe->epc = 0;      // user program counter
   p->trapframe->sp = PGSIZE;  // user stack pointer
@@ -243,9 +266,15 @@ growproc(int n)
 
   sz = p->sz;
   if(n > 0){
+    // [6.S081 LAB pgtbl · 任务3] 用户地址不能长到 PLIC 之上,否则会和内核页表里的
+    // 设备映射撞车。这是本任务最容易忽略、却会让 sbrkmuch 崩掉的边界条件。
+    if(PGROUNDUP(sz + n) >= PLIC)
+      return -1;
     if((sz = uvmalloc(p->pagetable, sz, sz + n)) == 0) {
       return -1;
     }
+    // 新增的这段用户内存要镜像进内核页表。
+    u2kvmcopy(p->pagetable, p->kernelpt, p->sz, sz);
   } else if(n < 0){
     sz = uvmdealloc(p->pagetable, sz, sz + n);
   }
@@ -274,6 +303,9 @@ fork(void)
     return -1;
   }
   np->sz = p->sz;
+
+  // [6.S081 LAB pgtbl · 任务3] 子进程也要把自己的用户映射同步进它的内核页表。
+  u2kvmcopy(np->pagetable, np->kernelpt, 0, np->sz);
 
   np->parent = p;
 
@@ -473,7 +505,16 @@ scheduler(void)
         // before jumping back to us.
         p->state = RUNNING;
         c->proc = p;
+
+        // [6.S081 LAB pgtbl · 任务2] 运行该进程前,切换到它私有的内核页表。
+        w_satp(MAKE_SATP(p->kernelpt));
+        sfence_vma();
+
         swtch(&c->context, &p->context);
+
+        // [6.S081 LAB pgtbl · 任务2] 进程让出 CPU 后,没有进程在跑,
+        // 切回全局内核页表(scheduler 自己就在它上面运行)。
+        kvminithart();
 
         // Process is done running for now.
         // It should have changed its p->state before coming back.

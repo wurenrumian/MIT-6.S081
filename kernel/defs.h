@@ -162,6 +162,12 @@ void            kvminit(void);
 void            kvminithart(void);
 uint64          kvmpa(uint64);
 void            kvmmap(uint64, uint64, uint64, int);
+// [6.S081 LAB pgtbl]
+void            vmprint(pagetable_t);
+void            kvmmap_pgtbl(pagetable_t, uint64, uint64, uint64, int);
+pagetable_t     proc_kpagetable(void);
+void            proc_freekernelpt(pagetable_t);
+void            u2kvmcopy(pagetable_t, pagetable_t, uint64, uint64);
 int             mappages(pagetable_t, uint64, uint64, uint64, int);
 pagetable_t     uvmcreate(void);
 void            uvminit(pagetable_t, uchar *, uint);
