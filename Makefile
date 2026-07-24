@@ -69,6 +69,14 @@ OBJDUMP = $(TOOLPREFIX)objdump
 
 CFLAGS = -Wall -Werror -O -fno-omit-frame-pointer -ggdb
 
+# Compat: newer GCC (>=12) is stricter than the ~GCC-10 the 2020 course targeted
+# and turns several benign/false-positive diagnostics into hard errors under
+# -Werror (e.g. runcmd in user/sh.c is noreturn-by-design but trips
+# -Winfinite-recursion; test scaffolding trips -Wunused-but-set-variable). Keep
+# -Werror for real problems, but demote these known-legacy ones to warnings.
+CFLAGS += -Wno-error=infinite-recursion
+CFLAGS += -Wno-error=unused-but-set-variable
+
 ifdef LAB
 LABUPPER = $(shell echo $(LAB) | tr a-z A-Z)
 CFLAGS += -DSOL_$(LABUPPER)
@@ -151,6 +159,12 @@ UPROGS=\
 	$U/_zombie\
 
 
+
+ifeq ($(LAB),syscall)
+UPROGS += \
+	$U/_trace\
+	$U/_sysinfotest
+endif
 
 ifeq ($(LAB),trap)
 UPROGS += \
