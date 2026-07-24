@@ -110,3 +110,28 @@ python3 ./grade-lab-syscall
 == Test time == time: OK
 Score: 35/35
 ```
+
+---
+
+## 附:学习增强
+
+### 前置知识(动手前先弄懂)
+- 一个系统调用从用户到内核的**完整链路**(要改的 5 处):`user.h` → `usys.pl` → `syscall.h` → `syscall.c` → `sys_*`。
+- 内核不能直接读写用户指针,要用 `copyin`/`copyout` 经过进程页表。
+- `struct proc` 是每个进程的内核态记录(本 lab 给它加了 `trace_mask`)。
+- (通用材料见 master 分支 `reports/术语与概念速查表.md` 第 6 节。)
+
+### 常见报错与排查
+| 现象 | 原因 | 排查 |
+|------|------|------|
+| `unknown sys call NN` | 调用号没进 `syscalls[]` 表,或号对不上 | 检查 syscall.h 的号 与 syscall.c 表、usys.pl 三处一致 |
+| 链接 `undefined reference to sys_xxx` | 忘了 `extern uint64 sys_xxx(void);` 或没写实现 | 在 syscall.c 加 extern,在 sysproc.c 写实现 |
+| `trace 2 usertests forkforkfork` 子进程不打印 | `fork` 没把 `trace_mask` 复制给子进程 | 在 proc.c 的 fork 里加 `np->trace_mask = p->trace_mask;` |
+| sysinfotest FAIL | freemem/nproc 算错,或没用 copyout 写回 | 遍历空闲链/进程表要持锁;必须 `copyout` 到用户地址 |
+
+### 易错点自查清单
+- [ ] 加系统调用的 **5 处**一处都不能漏。
+- [ ] `trace` 的打印要放在**系统调用执行之后**(才拿得到返回值)。
+- [ ] 子进程要**继承** trace_mask(fork 里复制)。
+- [ ] `sysinfo` 用 **copyout** 写用户指针,不能 `*(struct sysinfo*)addr = ...`。
+- [ ] 遍历 `kmem.freelist` / `proc[]` 统计时要**持对应的锁**。
