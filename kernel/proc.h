@@ -103,4 +103,11 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+
+  // [6.S081 LAB traps · alarm] 周期性报警(类似 UNIX 的 alarm/SIGALRM)
+  int alarm_interval;          // sigalarm 设的周期(tick 数);0 表示关闭
+  uint64 alarm_handler;        // 到点要调用的用户处理函数地址
+  int alarm_ticks;             // 距上次报警已过去的 tick 数
+  int alarm_running;           // 处理函数是否正在执行(防止重入)
+  struct trapframe alarm_tf;   // 进入处理函数前保存的用户寄存器,sigreturn 时还原
 };

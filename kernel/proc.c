@@ -127,6 +127,12 @@ found:
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
 
+  // [6.S081 LAB traps · alarm] 新进程默认关闭报警,清零所有报警状态
+  p->alarm_interval = 0;
+  p->alarm_handler = 0;
+  p->alarm_ticks = 0;
+  p->alarm_running = 0;
+
   return p;
 }
 

@@ -36,3 +36,6 @@ entry("getpid");
 entry("sbrk");
 entry("sleep");
 entry("uptime");
+# [6.S081 LAB traps · alarm]
+entry("sigalarm");
+entry("sigreturn");

@@ -23,6 +23,9 @@ int getpid(void);
 char* sbrk(int);
 int sleep(int);
 int uptime(void);
+// [6.S081 LAB traps · alarm]
+int sigalarm(int ticks, void (*handler)());  // 每过 ticks 个时钟中断调用一次 handler
+int sigreturn(void);                         // 处理函数结束时调用,恢复被打断的现场
 
 // ulib.c
 int stat(const char*, struct stat*);

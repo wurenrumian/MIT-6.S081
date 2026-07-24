@@ -77,8 +77,21 @@ usertrap(void)
     exit(-1);
 
   // give up the CPU if this is a timer interrupt.
-  if(which_dev == 2)
+  if(which_dev == 2){
+    // [6.S081 LAB traps · alarm] 每次时钟中断给报警计数 +1;
+    // 达到设定周期、且当前没有正在运行的处理函数(防重入)时,触发一次报警:
+    // 保存现场,并把返回用户态的 PC(epc)改成处理函数地址——
+    // 于是 usertrapret 返回用户态时会先跑到 handler,而不是被打断的原指令。
+    if(p->alarm_interval > 0 && p->alarm_running == 0){
+      if(++p->alarm_ticks >= p->alarm_interval){
+        p->alarm_running = 1;
+        p->alarm_tf = *p->trapframe;            // 保存被打断时的全部寄存器
+        p->trapframe->epc = p->alarm_handler;   // 返回用户态后先执行处理函数
+        p->alarm_ticks = 0;
+      }
+    }
     yield();
+  }
 
   usertrapret();
 }

@@ -132,3 +132,27 @@ printfinit(void)
   initlock(&pr.lock, "pr");
   pr.locking = 1;
 }
+
+// [6.S081 LAB traps · backtrace]
+// 打印调用栈:从当前帧指针 fp 出发,沿"栈帧链"一路往上,打印每一层的返回地址。
+//
+// RISC-V 栈帧布局(编译器保证):
+//   fp[-1](即 *(fp-8))  = 返回地址 ra(调用者下一条指令)
+//   fp[-2](即 *(fp-16)) = 上一层的 fp(指向调用者的栈帧)
+// 顺着 fp-16 一直往上,就能还原整条调用链。
+//
+// 何时停止?xv6 每个内核栈正好一页。fp 落在这一页内就继续;
+// 用 PGROUNDUP(fp) 算出这页的顶端边界,fp 到顶就说明到栈底了。
+void
+backtrace(void)
+{
+  uint64 fp = r_fp();
+  uint64 top = PGROUNDUP(fp);   // 当前栈所在页的上边界
+
+  printf("backtrace:\n");
+  while(fp < top){
+    uint64 ra = *(uint64*)(fp - 8);   // 本帧的返回地址
+    printf("%p\n", ra);
+    fp = *(uint64*)(fp - 16);         // 跳到调用者的栈帧
+  }
+}
