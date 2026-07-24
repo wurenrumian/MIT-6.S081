@@ -1,0 +1,69 @@
+diff --git a/Makefile b/Makefile
+index 0fbaf7c..c46036f 100644
+--- a/Makefile
++++ b/Makefile
+@@ -69,6 +69,14 @@ OBJDUMP = $(TOOLPREFIX)objdump
+ 
+ CFLAGS = -Wall -Werror -O -fno-omit-frame-pointer -ggdb
+ 
++# Compat: newer GCC (>=12) is stricter than the ~GCC-10 the 2020 course targeted
++# and turns several benign/false-positive diagnostics into hard errors under
++# -Werror (e.g. runcmd in user/sh.c is noreturn-by-design but trips
++# -Winfinite-recursion; test scaffolding trips -Wunused-but-set-variable). Keep
++# -Werror for real problems, but demote these known-legacy ones to warnings.
++CFLAGS += -Wno-error=infinite-recursion
++CFLAGS += -Wno-error=unused-but-set-variable
++
+ ifdef LAB
+ LABUPPER = $(shell echo $(LAB) | tr a-z A-Z)
+ CFLAGS += -DSOL_$(LABUPPER)
+diff --git a/kernel/riscv.h b/kernel/riscv.h
+index 0aec003..7b4af9d 100644
+--- a/kernel/riscv.h
++++ b/kernel/riscv.h
+@@ -175,12 +175,27 @@ r_stvec()
+ }
+ 
+ // Machine-mode interrupt vector
+-static inline void 
++static inline void
+ w_mtvec(uint64 x)
+ {
+   asm volatile("csrw mtvec, %0" : : "r" (x));
+ }
+ 
++// Physical Memory Protection: newer QEMU denies S/U-mode access to physical
++// memory when no PMP entry matches. Configure pmpcfg0/pmpaddr0 to grant
++// supervisor mode full access before mret'ing out of machine mode.
++static inline void
++w_pmpcfg0(uint64 x)
++{
++  asm volatile("csrw pmpcfg0, %0" : : "r" (x));
++}
++
++static inline void
++w_pmpaddr0(uint64 x)
++{
++  asm volatile("csrw pmpaddr0, %0" : : "r" (x));
++}
++
+ // use riscv's sv39 page table scheme.
+ #define SATP_SV39 (8L << 60)
+ 
+diff --git a/kernel/start.c b/kernel/start.c
+index 4eb6c2d..519d838 100644
+--- a/kernel/start.c
++++ b/kernel/start.c
+@@ -45,6 +45,12 @@ start()
+   int id = r_mhartid();
+   w_tp(id);
+ 
++  // configure Physical Memory Protection to give supervisor mode
++  // access to all of physical memory. required on newer qemu, which
++  // otherwise faults the first S-mode instruction fetch after mret.
++  w_pmpaddr0(0x3fffffffffffffull);
++  w_pmpcfg0(0xf);
++
+   // switch to supervisor mode and jump to main().
+   asm volatile("mret");
+ }
