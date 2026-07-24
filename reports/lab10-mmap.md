@@ -107,3 +107,28 @@ mmaptest: fork_test: OK
 usertests: OK (67.2s)
 Score: 140/140
 ```
+
+---
+
+## 附:学习增强
+
+### 前置知识(动手前先弄懂)
+- 本 lab 几乎用到前面全部:页表(walk/mappages)、缺页(scause 13/15)、文件读写(readi/writei)、fork/exit 生命周期。
+- VMA(虚拟内存区)= 一段映射的元信息;物理页用到才分配(懒加载)。
+- (通用材料见 master 分支 `reports/术语与概念速查表.md` 第 1、2、5 节。)
+
+### 常见报错与排查
+| 现象 | 原因 | 排查 |
+|------|------|------|
+| `panic: freewalk: leaf` | exit 释放页表前没清干净 mmap 的高地址映射 | exit 里先 `mmap_clean` 再释放页表 |
+| 缺页后进程被杀 | va 不在任何 VMA,或 mmap_fault 没找到 | 打印 `r_stval()`,核对 VMA 的 addr/length 区间 |
+| close(fd) 后再访问映射崩(fork_test) | mmap 没 `filedup`,文件被释放 | mmap 里 `filedup(f)`;munmap/exit 里对应 `fileclose` |
+| MAP_SHARED 改动没写回文件 | munmap 没写回,或写回条件/偏移错 | 只对 MAP_SHARED 写回,偏移 = `v->offset + (a - v->addr)` |
+| 文件被平白撑大 | 写回时越过了文件末尾 | 写回长度 clamp 到 `f->ip->size` |
+
+### 易错点自查清单
+- [ ] mmap **必须 `filedup`**(映射持有文件引用),munmap/exit 对应 `fileclose`。
+- [ ] 缺页 `mmap_fault`:kalloc + 清零 + `readi` 读文件 + 按 prot 设 PTE 权限。
+- [ ] munmap 写回**仅 MAP_SHARED**,且**不越过文件末尾**。
+- [ ] `exit` 先 `mmap_clean`(写回+解除映射+fileclose),**再**释放页表。
+- [ ] fork 复制 VMA 并 `filedup`;父子各自懒加载物理页。
