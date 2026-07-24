@@ -97,3 +97,26 @@ python3 ./grade-lab-lazy
 == Test time == OK
 Score: 119/119
 ```
+
+---
+
+## 附:学习增强
+
+### 前置知识(动手前先弄懂)
+- 缺页异常:scause 13(读缺页)/15(写缺页),`r_stval()` 是出错地址。
+- pgtbl 的 `walk`/`mappages`/`walkaddr`,以及用户地址布局(堆在栈之上)。
+- (通用材料见 master 分支 `reports/术语与概念速查表.md` 第 1、2 节。)
+
+### 常见报错与排查
+| 现象 | 原因 | 排查 |
+|------|------|------|
+| `panic: uvmunmap: not mapped` | 释放/退出时遇到从未缺页分配的惰性页 | `uvmunmap` 把 panic 改成 `continue`(跳过未映射) |
+| `usertests` 里读/写崩(sbrkarg 等) | 内核访问惰性地址,walkaddr 返回 0 未补分配 | 在 `walkaddr` 缺页时调用 `lazy_alloc` 再重新 walk |
+| 访问栈下方/守护页没被杀 | `lazy_alloc` 合法性判断漏了 | 加 `va < PGROUNDDOWN(p->trapframe->sp)` → 非法 |
+| fork 子进程崩 | uvmcopy 遇到未分配页 panic | uvmcopy 把 panic 改成 `continue` |
+
+### 易错点自查清单
+- [ ] `sys_sbrk` 增长时**只改 `p->sz`**,不分配;负数才 `uvmdealloc`。
+- [ ] `lazy_alloc` 合法性:`va >= p->sz` 或 `va < 栈指针` → 返回 -1 杀进程。
+- [ ] 三处**容错**:`uvmunmap`、`uvmcopy` 跳过未映射页;`walkaddr` 缺页补分配。
+- [ ] 缺页分支要处理 scause **13 和 15**。
