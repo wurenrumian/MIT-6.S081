@@ -86,3 +86,28 @@ python3 ./grade-lab-thread
 == Test barrier == barrier: OK
 Score: 60/60
 ```
+
+---
+
+## 附:学习增强
+
+### 前置知识(动手前先弄懂)
+- "上下文 = 一组寄存器";切换线程 = 存旧的、恢复新的寄存器。
+- RISC-V 被调用者保存寄存器:`ra/sp/s0-s11`(共 14 个)。
+- pthread 的互斥锁与条件变量(ph/barrier 在宿主机跑,用 pthread)。
+- (通用材料见 master 分支 `reports/术语与概念速查表.md` 第 3、4 节。)
+
+### 常见报错与排查
+| 现象 | 原因 | 排查 |
+|------|------|------|
+| uthread 跑飞/乱跳 | `thread_switch` 存取寄存器的偏移与 `struct tcontext` 字段顺序不一致 | 逐一核对偏移 0/8/16…/104 |
+| 新线程一切进来就崩 | `thread_create` 没设好 `context.ra`(入口)和 `context.sp`(栈顶) | ra=func,sp=stack+STACK_SIZE |
+| ph 报 `keys missing` | put 没加锁,并发插入丢键 | 每桶一把锁,put 临界区加锁 |
+| ph_fast 加速不足 1.25x | 桶太少/锁太粗,或本机缓存带宽限制 | 每桶一锁;必要时增大桶数(本机用了质数 31) |
+| barrier 卡死/断言失败 | 条件变量用法错(丢失唤醒) | 最后一个到达者 broadcast;其余 `pthread_cond_wait` |
+
+### 易错点自查清单
+- [ ] `struct tcontext` 字段顺序**严格对应** `uthread_switch.S` 的 sd/ld 偏移。
+- [ ] `thread_create` 设 `ra=func`、`sp=栈顶`。
+- [ ] ph:**每桶一锁**(不是一把大锁),才有并行加速。
+- [ ] barrier:`pthread_cond_wait` 会原子地"放锁+睡",避免丢失唤醒;到齐后 `nthread` 清零进下一轮。
