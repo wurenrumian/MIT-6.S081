@@ -92,3 +92,28 @@ python3 ./grade-lab-net   # 会自动起 server
 == Test nettest: DNS == OK
 Score: 100/100
 ```
+
+---
+
+## 附:学习增强
+
+### 前置知识(动手前先弄懂)
+- DMA 描述符环:网卡与内核共用一圈描述符协作。
+- DD(Descriptor Done)状态位:发送完成 / 接收到达的标志。
+- 中断处理(devintr → e1000_intr → e1000_recv)。
+- (通用材料见 master 分支 `reports/术语与概念速查表.md` 第 7 节。)
+
+### 常见报错与排查
+| 现象 | 原因 | 排查 |
+|------|------|------|
+| 发不出包 / ping 无回应 | 没推进 TDT,或命令位缺 EOP/RS | `desc->cmd = EOP|RS`;`E1000_TDT=(tail+1)%SIZE` |
+| 发送环很快就满(返回 -1) | 没靠 DD 位回收旧 mbuf | 发送前查 DD;并 `mbuffree` 上一个 mbuf |
+| 收到包但内容/长度不对 | 没用 `mbufput` 设长度,或没交给 net_rx | `mbufput(m, desc->length); net_rx(m);` |
+| 收一个包后就再也收不到 | 处理完没给槽位换新 mbuf / 没清 DD | 换 `mbufalloc(0)`、`desc->status=0`、推进 RDT |
+| 偶发丢包/竞态 | 发送没加锁 | `e1000_transmit` 用 `e1000_lock` 保护 |
+
+### 易错点自查清单
+- [ ] 发送:查 DD 判满 → 回收旧 mbuf → 填描述符(EOP|RS)→ 推进 TDT;整段**加锁**。
+- [ ] 接收:循环处理 DD 已置的槽位;`mbufput` 设长度后 `net_rx`。
+- [ ] 接收处理完**必须补新 mbuf** 并清 `desc->status`,否则该槽位失效。
+- [ ] 待收槽位是 `(RDT+1) % RX_RING_SIZE`,处理完把 RDT 推到该槽位。
