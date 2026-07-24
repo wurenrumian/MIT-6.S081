@@ -115,3 +115,28 @@ python3 ./grade-lab-traps    # 含 usertests,约需 1 分钟
 == Test time == time: OK
 Score: 85/85
 ```
+
+---
+
+## 附:学习增强
+
+### 前置知识(动手前先弄懂)
+- trap 的三种来源(系统调用/中断/异常)与 `trap.c: usertrap` 的分派。
+- `p->trapframe` 里保存了用户的 32 个寄存器 + `epc`(用户 PC)。
+- RISC-V 调用约定:栈帧里 `fp-8`=返回地址、`fp-16`=上一层 fp;`ra/sp/s0-s11` 是被调用者保存寄存器。
+- (通用材料见 master 分支 `reports/术语与概念速查表.md` 第 2 节。)
+
+### 常见报错与排查
+| 现象 | 原因 | 排查 |
+|------|------|------|
+| backtrace 打印的地址不对/翻译不到源码 | fp 起点或 `fp-8/fp-16` 偏移用错 | 用 `addr2line -e kernel/kernel 0x地址` 验证;确认停止条件 `PGROUNDUP(fp)` |
+| alarm test1 失败(寄存器不一致) | `sigreturn` 没还原全部寄存器,或返回值覆盖了 a0 | `*p->trapframe = 保存的现场`,并 `return p->trapframe->a0` |
+| alarm test2 失败(handler 被调多次) | 没做防重入 | 触发时置 `alarm_running=1`,sigreturn 里清 0 |
+| alarm 完全不触发 | 没在时钟中断分支累加计数并改 epc | 在 usertrap 的 `which_dev==2` 分支加逻辑 |
+
+### 易错点自查清单
+- [ ] `sys_sigreturn` 必须 `return p->trapframe->a0`(还原后的 a0),否则破坏被中断程序的 a0。
+- [ ] alarm **防重入**:handler 没返回前不能再次触发(`alarm_running` 标志)。
+- [ ] 触发时要**保存整个 trapframe**,并把 `epc` 改成 handler 地址。
+- [ ] backtrace 停止条件:fp 到达所在页顶端(`PGROUNDUP(fp)`)。
+- [ ] fork 出的子进程 alarm 状态在 allocproc 里已清零,别忘。
