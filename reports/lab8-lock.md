@@ -87,3 +87,29 @@ python3 ./grade-lab-lock
 == Test usertests == OK
 Score: 70/70
 ```
+
+---
+
+## 附:学习增强
+
+### 前置知识(动手前先弄懂)
+- 自旋锁 acquire/release;`push_off/pop_off`(读 `cpuid()` 要关中断)。
+- 锁争用为何拖慢多核;拆锁的两种手法:每 CPU 数据、哈希分桶。
+- 死锁与加锁顺序。
+- (通用材料见 master 分支 `reports/术语与概念速查表.md` 第 4 节。)
+
+### 常见报错与排查
+| 现象 | 原因 | 排查 |
+|------|------|------|
+| kalloctest test1/test2 未过 | kmem 锁仍争用高,或没按 CPU 拆 | 每 CPU 一条链一把锁;本地空才去偷 |
+| `panic: acquire`(已持有) | 同一 CPU 重复 acquire 同一把锁 | 检查 kfree/kalloc 里 push_off 配对 pop_off |
+| bcache 死锁/卡死 | bget 里多把桶锁加锁顺序不一致 | 用 `evict_lock` 串行化淘汰路径 |
+| bcachetest test0 争用高 | 分桶没生效或桶锁名不对 | 桶锁命名 "bcache",按 blockno 哈希分桶 |
+| 同一块被装进两个缓冲区 | miss 后没重查本桶 | 拿到 evict_lock 后**再查一遍本桶** |
+
+### 易错点自查清单
+- [ ] `cpuid()` 读取必须包在 `push_off()/pop_off()` 里。
+- [ ] kalloc 本 CPU 链空了要去**别的 CPU 偷**。
+- [ ] bcache:`evict_lock` 串行化淘汰,避免死锁 + 重复分配。
+- [ ] 淘汰用 `lastuse` 时间戳近似 LRU;`brelse` 只在归零时记时间戳。
+- [ ] `proc_freekernelpt`/释放路径不要 double-free。
