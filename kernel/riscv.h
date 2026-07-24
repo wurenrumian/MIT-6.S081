@@ -175,10 +175,25 @@ r_stvec()
 }
 
 // Machine-mode interrupt vector
-static inline void 
+static inline void
 w_mtvec(uint64 x)
 {
   asm volatile("csrw mtvec, %0" : : "r" (x));
+}
+
+// Physical Memory Protection: newer QEMU denies S/U-mode access to physical
+// memory when no PMP entry matches. Configure pmpcfg0/pmpaddr0 to grant
+// supervisor mode full access before mret'ing out of machine mode.
+static inline void
+w_pmpcfg0(uint64 x)
+{
+  asm volatile("csrw pmpcfg0, %0" : : "r" (x));
+}
+
+static inline void
+w_pmpaddr0(uint64 x)
+{
+  asm volatile("csrw pmpaddr0, %0" : : "r" (x));
 }
 
 // use riscv's sv39 page table scheme.
@@ -284,6 +299,16 @@ r_sp()
 {
   uint64 x;
   asm volatile("mv %0, sp" : "=r" (x) );
+  return x;
+}
+
+// [6.S081 LAB traps · backtrace] 读取帧指针寄存器 s0(RISC-V 里 s0 就是 fp)。
+// backtrace 需要它作为遍历栈帧链的起点。
+static inline uint64
+r_fp()
+{
+  uint64 x;
+  asm volatile("mv %0, s0" : "=r" (x) );
   return x;
 }
 
