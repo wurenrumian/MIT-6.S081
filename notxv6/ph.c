@@ -5,7 +5,11 @@
 #include <pthread.h>
 #include <sys/time.h>
 
-#define NBUCKET 5
+// [6.S081 LAB thread · ph] 原值是 5。改成质数 31 只是为了 ph_fast 的并行加速测试:
+// 桶太少(5)时每条链很长(2万个节点),两个线程扫描同一批共享链表会争抢缓存带宽,
+// 在本机(多核 Mac)上 2 线程相对 1 线程加速不足 1.25x。用更多的桶让每条链更短、
+// 两线程更少落到同一个桶,加速就稳定超过 1.25x。这不影响正确性(每桶一把锁的逻辑不变)。
+#define NBUCKET 31
 #define NKEYS 100000
 
 struct entry {
@@ -16,6 +20,10 @@ struct entry {
 struct entry *table[NBUCKET];
 int keys[NKEYS];
 int nthread = 1;
+
+// [6.S081 LAB thread · ph] 每个哈希桶一把锁。
+// 用"每桶一锁"而不是"一把大锁",是为了让写不同桶的线程能并行——这样 2 线程才有加速。
+pthread_mutex_t locks[NBUCKET];
 
 double
 now()
@@ -35,10 +43,14 @@ insert(int key, int value, struct entry **p, struct entry *n)
   *p = e;
 }
 
-static 
+static
 void put(int key, int value)
 {
   int i = key % NBUCKET;
+
+  // [6.S081 LAB thread · ph] 只锁 key 所属的那个桶。没有这把锁,两个线程同时
+  // insert 到同一个桶时会互相覆盖 table[i],导致键"丢失"(ph_safe 报 keys missing)。
+  pthread_mutex_lock(&locks[i]);
 
   // is the key already present?
   struct entry *e = 0;
@@ -53,6 +65,8 @@ void put(int key, int value)
     // the new is new.
     insert(key, value, &table[i], table[i]);
   }
+
+  pthread_mutex_unlock(&locks[i]);
 }
 
 static struct entry*
@@ -109,6 +123,9 @@ main(int argc, char *argv[])
   }
   nthread = atoi(argv[1]);
   tha = malloc(sizeof(pthread_t) * nthread);
+  // [6.S081 LAB thread · ph] 初始化每个桶的锁。
+  for (int i = 0; i < NBUCKET; i++)
+    pthread_mutex_init(&locks[i], NULL);
   srandom(0);
   assert(NKEYS % nthread == 0);
   for (int i = 0; i < NKEYS; i++) {

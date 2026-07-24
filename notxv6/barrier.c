@@ -22,15 +22,27 @@ barrier_init(void)
   bstate.nthread = 0;
 }
 
-static void 
+static void
 barrier()
 {
-  // YOUR CODE HERE
-  //
-  // Block until all threads have called barrier() and
-  // then increment bstate.round.
-  //
-  
+  // [6.S081 LAB thread · barrier] 让所有线程在这里"会合":先到的等着,
+  // 直到最后一个线程也到达,才一起进入下一轮。
+  pthread_mutex_lock(&bstate.barrier_mutex);
+
+  bstate.nthread++;
+  if(bstate.nthread == nthread){
+    // 最后一个到达者:开启新一轮,叫醒所有等待的线程。
+    bstate.round++;
+    bstate.nthread = 0;   // 为下一轮重新计数
+    pthread_cond_broadcast(&bstate.barrier_cond);
+  } else {
+    // 还没到齐:在条件变量上睡下等待。
+    // pthread_cond_wait 会原子地"释放锁 + 睡眠",被唤醒时再重新拿到锁——
+    // 这避免了"先释放锁再睡"之间的丢失唤醒竞态。
+    pthread_cond_wait(&bstate.barrier_cond, &bstate.barrier_mutex);
+  }
+
+  pthread_mutex_unlock(&bstate.barrier_mutex);
 }
 
 static void *

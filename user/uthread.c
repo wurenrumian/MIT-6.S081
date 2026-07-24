@@ -10,11 +10,19 @@
 #define STACK_SIZE  8192
 #define MAX_THREAD  4
 
+// [6.S081 LAB thread · uthread] 线程被切走时,要把它的"被调用者保存寄存器"存起来,
+// 下次切回来再恢复。这就是一个线程的"上下文",顺序必须和 uthread_switch.S 里
+// 的 sd/ld 偏移一一对应(ra=0, sp=8, s0=16, ..., s11=104)。
+struct tcontext {
+  uint64 ra;
+  uint64 sp;
+  uint64 s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11;
+};
 
 struct thread {
   char       stack[STACK_SIZE]; /* the thread's stack */
   int        state;             /* FREE, RUNNING, RUNNABLE */
-
+  struct tcontext context;      /* [6.S081 LAB thread] 保存的寄存器上下文 */
 };
 struct thread all_thread[MAX_THREAD];
 struct thread *current_thread;
@@ -59,10 +67,9 @@ thread_schedule(void)
     next_thread->state = RUNNING;
     t = current_thread;
     current_thread = next_thread;
-    /* YOUR CODE HERE
-     * Invoke thread_switch to switch from t to next_thread:
-     * thread_switch(??, ??);
-     */
+    // [6.S081 LAB thread] 从旧线程 t 切换到新线程 current_thread:
+    // 保存 t 的寄存器,恢复新线程的寄存器。传的是两个上下文的地址。
+    thread_switch((uint64)&t->context, (uint64)&current_thread->context);
   } else
     next_thread = 0;
 }
@@ -76,7 +83,11 @@ thread_create(void (*func)())
     if (t->state == FREE) break;
   }
   t->state = RUNNABLE;
-  // YOUR CODE HERE
+  // [6.S081 LAB thread] 布置好新线程的初始上下文,让它第一次被切换进来时:
+  //  - ra = func:thread_switch 结尾的 ret 会跳到 func,线程就开始跑了;
+  //  - sp = 栈顶:每个线程用自己那块 stack[](栈从高地址往低地址长)。
+  t->context.ra = (uint64)func;
+  t->context.sp = (uint64)t->stack + STACK_SIZE;
 }
 
 void 
