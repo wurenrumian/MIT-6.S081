@@ -20,3 +20,6 @@
 #define SYS_link   19
 #define SYS_mkdir  20
 #define SYS_close  21
+// [6.S081 LAB syscall] 新增两个系统调用号,接在原有编号后面即可。
+#define SYS_trace   22
+#define SYS_sysinfo 23

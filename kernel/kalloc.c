@@ -80,3 +80,21 @@ kalloc(void)
     memset((char*)r, 5, PGSIZE); // fill with junk
   return (void*)r;
 }
+
+// [6.S081 LAB syscall · sysinfo]
+// 统计当前空闲物理内存的字节数。空闲页都挂在 kmem.freelist 这条单链表上,
+// 遍历一遍数出有几个节点,乘以每页大小 PGSIZE 就是空闲字节数。
+// 学习:必须持锁遍历,否则并发的 kalloc/kfree 会把链表改坏。
+uint64
+freemem(void)
+{
+  struct run *r;
+  uint64 n = 0;
+
+  acquire(&kmem.lock);
+  for(r = kmem.freelist; r; r = r->next)
+    n++;
+  release(&kmem.lock);
+
+  return n * PGSIZE;
+}

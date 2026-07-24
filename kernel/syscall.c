@@ -104,6 +104,9 @@ extern uint64 sys_unlink(void);
 extern uint64 sys_wait(void);
 extern uint64 sys_write(void);
 extern uint64 sys_uptime(void);
+// [6.S081 LAB syscall] 两个新调用的内核实现(在 sysproc.c 里)
+extern uint64 sys_trace(void);
+extern uint64 sys_sysinfo(void);
 
 static uint64 (*syscalls[])(void) = {
 [SYS_fork]    sys_fork,
@@ -127,6 +130,22 @@ static uint64 (*syscalls[])(void) = {
 [SYS_link]    sys_link,
 [SYS_mkdir]   sys_mkdir,
 [SYS_close]   sys_close,
+// [6.S081 LAB syscall] 把新调用号映射到对应的内核函数
+[SYS_trace]   sys_trace,
+[SYS_sysinfo] sys_sysinfo,
+};
+
+// [6.S081 LAB syscall · trace] 系统调用号 → 名字,下标必须和 syscall.h 里的编号一一对应。
+// trace 打印时用它把编号翻译成人类可读的名字,例如 5 -> "read"。
+static char *syscall_names[] = {
+[SYS_fork]    "fork",   [SYS_exit]    "exit",   [SYS_wait]    "wait",
+[SYS_pipe]    "pipe",   [SYS_read]    "read",   [SYS_kill]    "kill",
+[SYS_exec]    "exec",   [SYS_fstat]   "fstat",  [SYS_chdir]   "chdir",
+[SYS_dup]     "dup",    [SYS_getpid]  "getpid", [SYS_sbrk]    "sbrk",
+[SYS_sleep]   "sleep",  [SYS_uptime]  "uptime", [SYS_open]    "open",
+[SYS_write]   "write",  [SYS_mknod]   "mknod",  [SYS_unlink]  "unlink",
+[SYS_link]    "link",   [SYS_mkdir]   "mkdir",  [SYS_close]   "close",
+[SYS_trace]   "trace",  [SYS_sysinfo] "sysinfo",
 };
 
 void
@@ -137,7 +156,16 @@ syscall(void)
 
   num = p->trapframe->a7;
   if(num > 0 && num < NELEM(syscalls) && syscalls[num]) {
+    // 先真正执行系统调用,返回值(约定放在 a0)存起来。
     p->trapframe->a0 = syscalls[num]();
+
+    // [6.S081 LAB syscall · trace] 若本进程开了跟踪、且掩码第 num 位为 1,
+    // 就打印一行:<pid>: syscall <名字> -> <返回值>。
+    // 注意要放在调用之后,这样才能拿到返回值。1 << num 取出掩码的第 num 位。
+    if((p->trace_mask & (1 << num)) != 0){
+      printf("%d: syscall %s -> %d\n",
+             p->pid, syscall_names[num], p->trapframe->a0);
+    }
   } else {
     printf("%d %s: unknown sys call %d\n",
             p->pid, p->name, num);

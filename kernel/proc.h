@@ -103,4 +103,5 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+  int trace_mask;              // [6.S081 LAB syscall] trace 系统调用设置的位掩码;fork 时子进程继承
 };

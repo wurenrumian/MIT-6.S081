@@ -1,5 +1,6 @@
 struct stat;
 struct rtcdate;
+struct sysinfo;  // [6.S081 LAB syscall] sysinfo() 的参数类型,定义在 kernel/sysinfo.h
 
 // system calls
 int fork(void);
@@ -23,6 +24,9 @@ int getpid(void);
 char* sbrk(int);
 int sleep(int);
 int uptime(void);
+// [6.S081 LAB syscall] 两个新系统调用的用户态声明。
+int trace(int);                 // 打开系统调用跟踪,mask 的第 i 位为 1 表示跟踪第 i 号调用
+int sysinfo(struct sysinfo *);  // 收集系统信息(空闲内存、进程数)写入 *info
 
 // ulib.c
 int stat(const char*, struct stat*);

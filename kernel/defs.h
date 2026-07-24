@@ -63,6 +63,7 @@ void            ramdiskrw(struct buf*);
 void*           kalloc(void);
 void            kfree(void *);
 void            kinit(void);
+uint64          freemem(void);      // [6.S081 LAB syscall] 空闲物理内存字节数
 
 // log.c
 void            initlog(int, struct superblock*);
@@ -85,6 +86,7 @@ void            printfinit(void);
 int             cpuid(void);
 void            exit(int);
 int             fork(void);
+uint64          procnum(void);      // [6.S081 LAB syscall] 在用进程数
 int             growproc(int);
 pagetable_t     proc_pagetable(struct proc *);
 void            proc_freepagetable(pagetable_t, uint64);

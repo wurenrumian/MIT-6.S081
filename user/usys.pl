@@ -36,3 +36,6 @@ entry("getpid");
 entry("sbrk");
 entry("sleep");
 entry("uptime");
+# [6.S081 LAB syscall] 为两个新调用生成用户态汇编桩(li a7, SYS_xxx; ecall; ret)
+entry("trace");
+entry("sysinfo");

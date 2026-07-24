@@ -130,6 +130,24 @@ found:
   return p;
 }
 
+// [6.S081 LAB syscall · sysinfo]
+// 统计当前"在用"的进程数:进程表 proc[] 里状态不是 UNUSED 的槽位个数。
+// 学习:遍历每个槽都要各自持有它的锁再读 state,避免读到半更新的状态。
+uint64
+procnum(void)
+{
+  struct proc *p;
+  uint64 n = 0;
+
+  for(p = proc; p < &proc[NPROC]; p++){
+    acquire(&p->lock);
+    if(p->state != UNUSED)
+      n++;
+    release(&p->lock);
+  }
+  return n;
+}
+
 // free a proc structure and the data hanging from it,
 // including user pages.
 // p->lock must be held.
@@ -150,6 +168,7 @@ freeproc(struct proc *p)
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
+  p->trace_mask = 0;  // [6.S081 LAB syscall] 进程结构被回收时清掉跟踪掩码,避免复用时串味
 }
 
 // Create a user page table for a given process,
@@ -290,6 +309,10 @@ fork(void)
   np->cwd = idup(p->cwd);
 
   safestrcpy(np->name, p->name, sizeof(p->name));
+
+  // [6.S081 LAB syscall] 关键:子进程要继承父进程的跟踪掩码,
+  // 这样 `trace 2 usertests forkforkfork` 里 fork 出来的子孙也会被跟踪。
+  np->trace_mask = p->trace_mask;
 
   pid = np->pid;
 
