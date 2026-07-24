@@ -94,3 +94,30 @@ python3 ./grade-lab-fs   # bigfile+usertests 较慢,约 3-4 分钟
 == Test usertests == OK (123.6s)
 Score: 100/100
 ```
+
+---
+
+## 附:学习增强
+
+### 前置知识(动手前先弄懂)
+- inode(`dinode`/`inode`)与 `addrs[]`:直接块 vs 一级/二级间接块。
+- `bmap`(文件块号→磁盘块号)、`readi`/`writei`、`namei`(路径→inode)。
+- 写磁盘要包在 `begin_op()`…`end_op()`(日志)里。
+- (通用材料见 master 分支 `reports/术语与概念速查表.md` 第 5 节。)
+
+### 常见报错与排查
+| 现象 | 原因 | 排查 |
+|------|------|------|
+| `bigfile` 写不到 65803 块 | 二级间接的两跳算错,或 MAXFILE 没更新 | 核对 `bn/NINDIRECT`(选一级块)、`bn%NINDIRECT`(块内下标) |
+| `panic: bmap: out of range` | 范围判断漏了二级间接段 | 依次判 直接 / 一级(减 NDIRECT)/ 二级(减 NINDIRECT) |
+| 删大文件后块泄漏 | `itrunc` 没释放二级间接的两层 | itrunc 里对称遍历两层全部 bfree |
+| `exec symlinktest failed` | 测试程序没编进文件系统 | Makefile 的 fs UPROGS 加 `_symlinktest` |
+| 打开符号链接死循环 | 跟随没有深度上限 | 跟随循环加深度上限(如 10)检测环 |
+
+### 易错点自查清单
+- [ ] `addrs[]` 数组要**扩一格**(`NDIRECT+2`),fs.h 与 file.h 同步改。
+- [ ] `bmap` 二级间接是**两跳**;每层缺失就 balloc 并 log_write。
+- [ ] `itrunc` 释放二级间接的**两层**都要遍历。
+- [ ] `symlink` 用 `create(path, T_SYMLINK,...)` + `writei` 存目标路径。
+- [ ] `open` 跟随符号链接要判 `O_NOFOLLOW`,并有**深度上限**防环。
+- [ ] Makefile 记得加 `_symlinktest`。
