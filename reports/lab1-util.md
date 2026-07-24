@@ -140,3 +140,30 @@ python3 ./grade-lab-util
 == Test time == time: OK
 Score: 100/100
 ```
+
+---
+
+## 附:学习增强
+
+### 前置知识(动手前先弄懂)
+- C 的命令行参数:`main(int argc, char *argv[])`,`argc` 含程序名本身。
+- 三个基础系统调用的语义:`fork`(一次调用返回两次)、`exec`(替换镜像)、`pipe`(单向管道)。
+- 文件描述符约定:0=stdin、1=stdout、2=stderr。
+- (通用材料见 master 分支 `reports/术语与概念速查表.md` 第 3、6 节。)
+
+### 常见报错与排查
+本 lab 是用户程序,一般不触发内核 panic,常见的是逻辑卡死或输出不对:
+
+| 现象 | 原因 | 排查 |
+|------|------|------|
+| `primes` 卡住不退出 | 管道用不到的端口没 close,读不到 EOF | 检查每个 fork 后父/子是否把多余的读/写端都关了 |
+| `find` 无限递归 / 爆栈 | 没跳过目录项 `.` 和 `..` | 递归前必须 `strcmp(name,".")`/`".."` 跳过 |
+| `exec xxx failed` | 程序没注册进 Makefile 的 `UPROGS` | 在 UPROGS 列表加 `$U/_xxx` |
+| 输出多/少一行 | pingpong/primes 的打印格式或时机不对 | 对照评分脚本的正则(如 `prime N`) |
+
+### 易错点自查清单
+- [ ] 用户程序结束用 `exit()`,**不能 `return`**。
+- [ ] 错误信息写 `fprintf(2, ...)`(stderr),正常输出写 stdout。
+- [ ] 管道:fork 后**及时 close 用不到的端口**,否则死锁或读不到 EOF。
+- [ ] `find`:跳过 `.` 与 `..`;拼子路径记得补 `/` 和 `\0`。
+- [ ] `xargs`:传给 `exec` 的 argv 数组**必须以 0 结尾**;exec 成功不返回。
