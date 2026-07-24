@@ -103,3 +103,29 @@ python3 ./grade-lab-cow
 == Test usertests: all tests == OK
 Score: 110/110
 ```
+
+---
+
+## 附:学习增强
+
+### 前置知识(动手前先弄懂)
+- lazy lab 的缺页处理套路(scause 15 写缺页)。
+- PTE 标志位与软件自用位(本 lab 的 `PTE_COW` 用位 8)。
+- 物理页引用计数的概念:一页被多个进程共享,最后一个释放才真回收。
+- (通用材料见 master 分支 `reports/术语与概念速查表.md` 第 1、2 节。)
+
+### 常见报错与排查
+| 现象 | 原因 | 排查 |
+|------|------|------|
+| `panic: kfree` | 引用计数算错导致重复释放,或释放非法地址 | 检查 kalloc 置1、kfree 减到0才回收、kincref 时机 |
+| `usertests copyout: panic: walk` | copyout 里对超大坏地址调用 walk 触发 panic | copyout 检查 COW 前先判 `va0 < MAXVA` |
+| 数据被别的进程改乱 | 写时没复制,直接写了共享页 | 确保写缺页(15)走 cowfault 复制;copyout 也要触发 |
+| 越写越缺内存 | cowfault 后没释放旧共享页 | 复制并重映射后 `kfree` 旧 pa(引用计数-1) |
+
+### 易错点自查清单
+- [ ] `kfree` **先减引用计数**,>0 直接返回,==0 才入空闲链。
+- [ ] `freerange` 初始化时先把计数置 1 再 kfree。
+- [ ] `uvmcopy`(fork):父子都改成只读+`PTE_COW`,`kincref`。
+- [ ] 只处理写缺页(**scause 15**);读缺页不用管(COW 页可读)。
+- [ ] `copyout` 里判 COW 前先 `va0 < MAXVA`,否则 walk panic。
+- [ ] `cowfault` 里非 COW 的只读页被写 → 返回 -1 杀进程。
