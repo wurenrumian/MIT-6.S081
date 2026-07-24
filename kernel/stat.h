@@ -1,6 +1,7 @@
 #define T_DIR     1   // Directory
 #define T_FILE    2   // File
 #define T_DEVICE  3   // Device
+#define T_SYMLINK 4   // [6.S081 LAB fs] 符号链接(内容是另一个路径字符串)
 
 struct stat {
   int dev;     // File system's disk device

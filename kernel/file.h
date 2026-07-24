@@ -26,7 +26,7 @@ struct inode {
   short minor;
   short nlink;
   uint size;
-  uint addrs[NDIRECT+1];
+  uint addrs[NDIRECT+2];   // [6.S081 LAB fs] 与 dinode 保持一致:多一个二级间接槽位
 };
 
 // map major device number to device functions.

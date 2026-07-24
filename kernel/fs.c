@@ -400,6 +400,36 @@ bmap(struct inode *ip, uint bn)
     brelse(bp);
     return addr;
   }
+  bn -= NINDIRECT;
+
+  // [6.S081 LAB fs · 大文件] 二级间接:需要两跳。
+  //   第一跳:二级间接块里第 (bn / NINDIRECT) 项 → 一个"一级间接块"的地址;
+  //   第二跳:那个一级间接块里第 (bn % NINDIRECT) 项 → 真正的数据块地址。
+  // 每一层遇到地址为 0 就 balloc 分配,并 log_write 记录改动(崩溃可恢复)。
+  if(bn < NDINDIRECT){
+    // 第一层:二级间接块本身
+    if((addr = ip->addrs[NDIRECT+1]) == 0)
+      ip->addrs[NDIRECT+1] = addr = balloc(ip->dev);
+    bp = bread(ip->dev, addr);
+    a = (uint*)bp->data;
+    uint i1 = bn / NINDIRECT;   // 选哪个一级间接块
+    if((addr = a[i1]) == 0){
+      a[i1] = addr = balloc(ip->dev);
+      log_write(bp);
+    }
+    brelse(bp);
+
+    // 第二层:选中的一级间接块
+    bp = bread(ip->dev, addr);
+    a = (uint*)bp->data;
+    uint i2 = bn % NINDIRECT;   // 一级间接块内的下标
+    if((addr = a[i2]) == 0){
+      a[i2] = addr = balloc(ip->dev);
+      log_write(bp);
+    }
+    brelse(bp);
+    return addr;
+  }
 
   panic("bmap: out of range");
 }
@@ -430,6 +460,28 @@ itrunc(struct inode *ip)
     brelse(bp);
     bfree(ip->dev, ip->addrs[NDIRECT]);
     ip->addrs[NDIRECT] = 0;
+  }
+
+  // [6.S081 LAB fs · 大文件] 释放二级间接:两层都要遍历释放。
+  if(ip->addrs[NDIRECT+1]){
+    bp = bread(ip->dev, ip->addrs[NDIRECT+1]);
+    a = (uint*)bp->data;
+    for(j = 0; j < NINDIRECT; j++){
+      if(a[j]){
+        // a[j] 是一个一级间接块,先把它里面的数据块全部释放
+        struct buf *bp2 = bread(ip->dev, a[j]);
+        uint *a2 = (uint*)bp2->data;
+        for(int k = 0; k < NINDIRECT; k++){
+          if(a2[k])
+            bfree(ip->dev, a2[k]);
+        }
+        brelse(bp2);
+        bfree(ip->dev, a[j]);   // 再释放这个一级间接块本身
+      }
+    }
+    brelse(bp);
+    bfree(ip->dev, ip->addrs[NDIRECT+1]);
+    ip->addrs[NDIRECT+1] = 0;
   }
 
   ip->size = 0;

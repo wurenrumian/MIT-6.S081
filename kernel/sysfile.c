@@ -283,6 +283,36 @@ create(char *path, short type, short major, short minor)
   return ip;
 }
 
+// [6.S081 LAB fs · 符号链接]
+// symlink(target, path):在 path 处建一个 T_SYMLINK 类型的 inode,
+// 它的"数据"就是目标路径字符串 target。注意:target 不必存在(允许悬空链接)。
+uint64
+sys_symlink(void)
+{
+  char target[MAXPATH], path[MAXPATH];
+  struct inode *ip;
+
+  if(argstr(0, target, MAXPATH) < 0 || argstr(1, path, MAXPATH) < 0)
+    return -1;
+
+  begin_op();
+  // create 返回的是已加锁的 inode。
+  if((ip = create(path, T_SYMLINK, 0, 0)) == 0){
+    end_op();
+    return -1;
+  }
+  // 把目标路径写进这个符号链接文件的数据区(定长 MAXPATH,读回时方便)。
+  // writei 的 user_src=0 表示 target 是内核地址。
+  if(writei(ip, 0, (uint64)target, 0, MAXPATH) != MAXPATH){
+    iunlockput(ip);
+    end_op();
+    return -1;
+  }
+  iunlockput(ip);
+  end_op();
+  return 0;
+}
+
 uint64
 sys_open(void)
 {
@@ -309,6 +339,32 @@ sys_open(void)
       return -1;
     }
     ilock(ip);
+
+    // [6.S081 LAB fs · 符号链接] 若打开的是符号链接,且没带 O_NOFOLLOW,就跟随它,
+    // 直到指向一个非符号链接的目标。用深度上限 10 检测环(a->b->a)或链太长。
+    if(ip->type == T_SYMLINK && !(omode & O_NOFOLLOW)){
+      int depth = 0;
+      while(ip->type == T_SYMLINK){
+        if(depth++ >= 10){
+          iunlockput(ip);
+          end_op();
+          return -1;   // 疑似成环或链过长
+        }
+        char target[MAXPATH];
+        if(readi(ip, 0, (uint64)target, 0, MAXPATH) != MAXPATH){
+          iunlockput(ip);
+          end_op();
+          return -1;
+        }
+        iunlockput(ip);           // 放掉当前链接 inode
+        if((ip = namei(target)) == 0){
+          end_op();
+          return -1;              // 目标不存在(悬空链接)
+        }
+        ilock(ip);
+      }
+    }
+
     if(ip->type == T_DIR && omode != O_RDONLY){
       iunlockput(ip);
       end_op();
