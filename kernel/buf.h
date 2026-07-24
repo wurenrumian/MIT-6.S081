@@ -7,6 +7,7 @@ struct buf {
   uint refcnt;
   struct buf *prev; // LRU cache list
   struct buf *next;
+  uint lastuse;     // [6.S081 LAB lock] 上次被释放(refcnt 归零)的时刻,用于挑最久未用的做淘汰
   uchar data[BSIZE];
 };
 

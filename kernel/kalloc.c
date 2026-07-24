@@ -18,15 +18,19 @@ struct run {
   struct run *next;
 };
 
+// [6.S081 LAB lock · 任务1] 把"一条全局空闲链 + 一把大锁"拆成"每个 CPU 一条链一把锁"。
+// 绝大多数 kalloc/kfree 只碰本 CPU 的链,几乎不争锁;只有本 CPU 链空了,才去别的 CPU 那"偷"。
 struct {
   struct spinlock lock;
   struct run *freelist;
-} kmem;
+} kmem[NCPU];
 
 void
 kinit()
 {
-  initlock(&kmem.lock, "kmem");
+  // 所有锁都叫 "kmem",这样评分脚本的统计会把它们归为一组一起看争用情况。
+  for(int i = 0; i < NCPU; i++)
+    initlock(&kmem[i].lock, "kmem");
   freerange(end, (void*)PHYSTOP);
 }
 
@@ -56,10 +60,15 @@ kfree(void *pa)
 
   r = (struct run*)pa;
 
-  acquire(&kmem.lock);
-  r->next = kmem.freelist;
-  kmem.freelist = r;
-  release(&kmem.lock);
+  // [6.S081 LAB lock] 释放到"当前 CPU"的空闲链。
+  // push_off 关中断,防止读到 cpuid() 后被调度到别的核上(cpuid 必须在关中断时读)。
+  push_off();
+  int c = cpuid();
+  acquire(&kmem[c].lock);
+  r->next = kmem[c].freelist;
+  kmem[c].freelist = r;
+  release(&kmem[c].lock);
+  pop_off();
 }
 
 // Allocate one 4096-byte page of physical memory.
@@ -70,11 +79,32 @@ kalloc(void)
 {
   struct run *r;
 
-  acquire(&kmem.lock);
-  r = kmem.freelist;
+  push_off();
+  int c = cpuid();
+
+  // 先从本 CPU 的空闲链拿。
+  acquire(&kmem[c].lock);
+  r = kmem[c].freelist;
   if(r)
-    kmem.freelist = r->next;
-  release(&kmem.lock);
+    kmem[c].freelist = r->next;
+  release(&kmem[c].lock);
+
+  // [6.S081 LAB lock] 本 CPU 没货了,就去别的 CPU 的空闲链"偷"一页。
+  if(r == 0){
+    for(int i = 0; i < NCPU; i++){
+      if(i == c)
+        continue;
+      acquire(&kmem[i].lock);
+      if(kmem[i].freelist){
+        r = kmem[i].freelist;
+        kmem[i].freelist = r->next;
+        release(&kmem[i].lock);
+        break;
+      }
+      release(&kmem[i].lock);
+    }
+  }
+  pop_off();
 
   if(r)
     memset((char*)r, 5, PGSIZE); // fill with junk
