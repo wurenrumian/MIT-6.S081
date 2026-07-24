@@ -92,29 +92,72 @@ e1000_init(uint32 *xregs)
   regs[E1000_IMS] = (1 << 7); // RXDW -- Receiver Descriptor Write Back
 }
 
+// [6.S081 LAB net · 发送]
+// 把一个以太网帧(mbuf)放进发送环(TX ring),让网卡把它发出去。
+// TX ring 是一圈描述符,regs[E1000_TDT] 是"软件下一个要用的槽位"(tail)。
 int
 e1000_transmit(struct mbuf *m)
 {
-  //
-  // Your code here.
-  //
-  // the mbuf contains an ethernet frame; program it into
-  // the TX descriptor ring so that the e1000 sends it. Stash
-  // a pointer so that it can be freed after sending.
-  //
-  
+  acquire(&e1000_lock);   // 多进程可能同时发包,要加锁保护环
+
+  uint32 tail = regs[E1000_TDT];
+  struct tx_desc *desc = &tx_ring[tail];
+
+  // 若这个槽位的上一次发送还没完成(DD 位未置),说明环满了,发送失败。
+  if((desc->status & E1000_TXD_STAT_DD) == 0){
+    release(&e1000_lock);
+    return -1;
+  }
+
+  // 这个槽位上一次挂的 mbuf 现在可以释放了(网卡已发完)。
+  if(tx_mbufs[tail])
+    mbuffree(tx_mbufs[tail]);
+
+  // 把新包填进描述符:数据地址、长度、命令位(EOP=整帧结束,RS=发完置 DD 供回收)。
+  desc->addr = (uint64) m->head;
+  desc->length = m->len;
+  desc->cmd = E1000_TXD_CMD_EOP | E1000_TXD_CMD_RS;
+  tx_mbufs[tail] = m;    // 记下,发完后才能释放
+
+  // 推进 tail,通知网卡有新包可发。
+  regs[E1000_TDT] = (tail + 1) % TX_RING_SIZE;
+  __sync_synchronize();
+
+  release(&e1000_lock);
   return 0;
 }
 
+// [6.S081 LAB net · 接收]
+// 网卡收到包后会写进接收环(RX ring)并置 DD 位。这里把所有已到达的包依次取出,
+// 交给网络协议栈 net_rx(),再给该槽位换上一个新 mbuf 供下次接收。
+// 由中断处理 e1000_intr() 调用。
 static void
 e1000_recv(void)
 {
-  //
-  // Your code here.
-  //
-  // Check for packets that have arrived from the e1000
-  // Create and deliver an mbuf for each packet (using net_rx()).
-  //
+  while(1){
+    // regs[E1000_RDT] 是"上一个已处理"的槽位,下一个待收的是它 +1。
+    uint32 tail = (regs[E1000_RDT] + 1) % RX_RING_SIZE;
+    struct rx_desc *desc = &rx_ring[tail];
+
+    // DD 位未置,说明这个槽位还没有新包,收完了,退出。
+    if((desc->status & E1000_RXD_STAT_DD) == 0)
+      break;
+
+    // 取出这一包:设置好长度,交给协议栈处理(net_rx 负责最终释放这个 mbuf)。
+    struct mbuf *m = rx_mbufs[tail];
+    mbufput(m, desc->length);
+    net_rx(m);
+
+    // 给这个槽位换一个全新的空 mbuf,准备接收下一个包。
+    rx_mbufs[tail] = mbufalloc(0);
+    if(!rx_mbufs[tail])
+      panic("e1000_recv");
+    desc->addr = (uint64) rx_mbufs[tail]->head;
+    desc->status = 0;   // 清掉 DD,供网卡复用
+
+    // 推进 RDT 到刚处理完的槽位。
+    regs[E1000_RDT] = tail;
+  }
 }
 
 void
