@@ -82,6 +82,20 @@ struct trapframe {
 
 enum procstate { UNUSED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
+// [6.S081 LAB mmap] VMA(virtual memory area):记录一段 mmap 映射的信息。
+// mmap 只是登记一条 VMA(不立即分配物理页),等进程访问到、缺页时才真正
+// 分配页并从文件读入内容(懒加载)。munmap/exit 时按 VMA 清理、必要时写回文件。
+struct vma {
+  int used;            // 该槽位是否在用
+  uint64 addr;         // 映射起始虚拟地址
+  uint64 length;       // 映射长度(字节)
+  int prot;            // PROT_READ / PROT_WRITE / ...
+  int flags;           // MAP_SHARED / MAP_PRIVATE
+  struct file *f;      // 被映射的文件
+  uint64 offset;       // 文件内偏移
+};
+#define NVMA 16
+
 // Per-process state
 struct proc {
   struct spinlock lock;
@@ -102,5 +116,6 @@ struct proc {
   struct context context;      // swtch() here to run process
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
+  struct vma vmas[NVMA];       // [6.S081 LAB mmap] 本进程的 mmap 映射表
   char name[16];               // Process name (debugging)
 };

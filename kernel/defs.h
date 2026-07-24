@@ -139,6 +139,9 @@ int             argaddr(int, uint64 *);
 int             fetchstr(uint64, char*, int);
 int             fetchaddr(uint64, uint64*);
 void            syscall();
+// [6.S081 LAB mmap]
+int             mmap_fault(uint64);
+void            mmap_clean(struct proc*);
 
 // trap.c
 extern uint     ticks;

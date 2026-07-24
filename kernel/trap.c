@@ -67,6 +67,11 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
+  } else if(r_scause() == 13 || r_scause() == 15){
+    // [6.S081 LAB mmap] 读/写缺页:可能访问的是一段 mmap 映射里尚未加载的页。
+    // mmap_fault 会按需分配页并从文件读入;若 va 不属于任何映射则返回 -1,杀进程。
+    if(mmap_fault(r_stval()) < 0)
+      p->killed = 1;
   } else {
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
     printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());

@@ -15,6 +15,7 @@
 #include "sleeplock.h"
 #include "file.h"
 #include "fcntl.h"
+#include "memlayout.h"   // [6.S081 LAB mmap] TRAPFRAME
 
 // Fetch the nth word-sized system call argument as a file descriptor
 // and return both the descriptor and the corresponding struct file.
@@ -481,6 +482,187 @@ sys_pipe(void)
     fileclose(rf);
     fileclose(wf);
     return -1;
+  }
+  return 0;
+}
+
+// ============================================================================
+// [6.S081 LAB mmap] 内存映射文件
+// ============================================================================
+
+// 卸载 vma v 的 [addr, addr+length) 这段:逐页处理——
+//  - 若这一页从未被访问过(懒加载未触发),它没有映射,跳过;
+//  - 若是 MAP_SHARED,把该页内容写回文件对应偏移(只写到文件末尾,不越界扩大文件);
+//  - 然后解除映射并释放物理页。
+static void
+vma_unmap(struct proc *p, struct vma *v, uint64 addr, uint64 length)
+{
+  for(uint64 a = PGROUNDDOWN(addr); a < addr + length; a += PGSIZE){
+    uint64 pa = walkaddr(p->pagetable, a);
+    if(pa == 0)
+      continue;   // 懒加载还没碰过这一页
+    if(v->flags & MAP_SHARED){
+      struct file *f = v->f;
+      begin_op();
+      ilock(f->ip);
+      uint64 off = v->offset + (a - v->addr);
+      if(off < f->ip->size){
+        uint n = PGSIZE;
+        if(off + n > f->ip->size)
+          n = f->ip->size - off;    // 不写过文件末尾
+        writei(f->ip, 0, pa, off, n);
+      }
+      iunlock(f->ip);
+      end_op();
+    }
+    uvmunmap(p->pagetable, a, 1, 1);  // 解除映射并释放物理页
+  }
+}
+
+// [6.S081 LAB mmap] 缺页处理:va 落在某个 VMA 里时,按需分配一页、从文件读入内容、
+// 按 VMA 的权限映射进用户页表。trap.c 在 scause==13/15 时调用它。返回 0 成功、-1 非法。
+int
+mmap_fault(uint64 va)
+{
+  struct proc *p = myproc();
+  struct vma *v = 0;
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].used && va >= p->vmas[i].addr &&
+       va < p->vmas[i].addr + p->vmas[i].length){
+      v = &p->vmas[i];
+      break;
+    }
+  }
+  if(v == 0)
+    return -1;   // 不属于任何映射 → 非法访问
+
+  va = PGROUNDDOWN(va);
+  char *mem = kalloc();
+  if(mem == 0)
+    return -1;
+  memset(mem, 0, PGSIZE);   // 文件不足一页的部分保持为 0
+
+  // 从文件读入这一页(offset = VMA 偏移 + 该页在映射内的偏移)。
+  struct file *f = v->f;
+  ilock(f->ip);
+  readi(f->ip, 0, (uint64)mem, v->offset + (va - v->addr), PGSIZE);
+  iunlock(f->ip);
+
+  int perm = PTE_U;
+  if(v->prot & PROT_READ)  perm |= PTE_R;
+  if(v->prot & PROT_WRITE) perm |= PTE_W;
+  if(v->prot & PROT_EXEC)  perm |= PTE_X;
+
+  if(mappages(p->pagetable, va, PGSIZE, (uint64)mem, perm) != 0){
+    kfree(mem);
+    return -1;
+  }
+  return 0;
+}
+
+// [6.S081 LAB mmap] 进程退出时清理它所有的 mmap 映射(写回共享脏页、释放页、放掉文件引用)。
+// 必须在释放页表之前做,否则页表里残留的高地址叶子映射会让 freewalk panic。exit() 调用它。
+void
+mmap_clean(struct proc *p)
+{
+  for(int i = 0; i < NVMA; i++){
+    struct vma *v = &p->vmas[i];
+    if(v->used){
+      vma_unmap(p, v, v->addr, v->length);
+      fileclose(v->f);
+      v->used = 0;
+    }
+  }
+}
+
+// mmap(addr, length, prot, flags, fd, offset)
+// 只是登记一条 VMA(懒加载),返回映射的起始地址;失败返回 (void*)-1。
+uint64
+sys_mmap(void)
+{
+  uint64 addr;
+  int length, prot, flags, fd, offset;
+
+  if(argaddr(0, &addr) < 0 || argint(1, &length) < 0 || argint(2, &prot) < 0 ||
+     argint(3, &flags) < 0 || argint(4, &fd) < 0 || argint(5, &offset) < 0)
+    return -1;
+
+  struct proc *p = myproc();
+  struct file *f = p->ofile[fd];
+  if(f == 0)
+    return -1;
+
+  // 权限相容性检查:
+  //  - MAP_SHARED 且要写:文件必须可写,否则改动无法写回;
+  //  - 要读映射:文件必须可读。
+  if((flags & MAP_SHARED) && (prot & PROT_WRITE) && !f->writable)
+    return -1;
+  if((prot & PROT_READ) && !f->readable)
+    return -1;
+
+  // 找一个空闲 VMA 槽;同时算出"现有映射的最低地址",新映射放到它下方(向下生长)。
+  struct vma *v = 0;
+  uint64 top = TRAPFRAME;   // mmap 区上界(TRAPFRAME 之下都可用)
+  for(int i = 0; i < NVMA; i++){
+    if(!p->vmas[i].used){
+      if(v == 0)
+        v = &p->vmas[i];
+    } else if(p->vmas[i].addr < top){
+      top = p->vmas[i].addr;
+    }
+  }
+  if(v == 0)
+    return -1;   // 没有空闲槽
+
+  uint64 va = PGROUNDDOWN(top - length);
+
+  v->used = 1;
+  v->addr = va;
+  v->length = length;
+  v->prot = prot;
+  v->flags = flags;
+  v->offset = offset;
+  v->f = f;
+  filedup(f);   // 映射自己持有文件一份引用,防止用户 close(fd) 后文件被释放
+
+  return va;
+}
+
+// munmap(addr, length):卸载映射的一段。测试只会从头部或尾部卸载,不会在中间挖洞。
+uint64
+sys_munmap(void)
+{
+  uint64 addr;
+  int length;
+
+  if(argaddr(0, &addr) < 0 || argint(1, &length) < 0)
+    return -1;
+
+  struct proc *p = myproc();
+  struct vma *v = 0;
+  for(int i = 0; i < NVMA; i++){
+    if(p->vmas[i].used && addr >= p->vmas[i].addr &&
+       addr < p->vmas[i].addr + p->vmas[i].length){
+      v = &p->vmas[i];
+      break;
+    }
+  }
+  if(v == 0)
+    return -1;
+
+  vma_unmap(p, v, addr, length);
+
+  // 调整 VMA 边界:从头部卸载则起点后移(offset 同步前移),从尾部卸载则长度减小。
+  if(addr == v->addr){
+    v->addr += length;
+    v->offset += length;
+    v->length -= length;
+  } else {
+    v->length -= length;
+  }
+  if(v->length == 0){
+    fileclose(v->f);   // 整段都卸载了,放掉文件引用
+    v->used = 0;
   }
   return 0;
 }

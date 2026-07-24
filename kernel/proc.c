@@ -296,6 +296,15 @@ fork(void)
       np->ofile[i] = filedup(p->ofile[i]);
   np->cwd = idup(p->cwd);
 
+  // [6.S081 LAB mmap] 复制父进程的 mmap 映射到子进程:共享同一文件(引用计数 +1),
+  // 各自的物理页由各自缺页时懒加载,互不影响。
+  for(i = 0; i < NVMA; i++){
+    if(p->vmas[i].used){
+      np->vmas[i] = p->vmas[i];
+      filedup(p->vmas[i].f);
+    }
+  }
+
   safestrcpy(np->name, p->name, sizeof(p->name));
 
   pid = np->pid;
@@ -343,6 +352,10 @@ exit(int status)
 
   if(p == initproc)
     panic("init exiting");
+
+  // [6.S081 LAB mmap] 退出前清理所有 mmap 映射(写回共享脏页、释放页、放掉文件引用)。
+  // 必须在页表被释放之前做。
+  mmap_clean(p);
 
   // Close all open files.
   for(int fd = 0; fd < NOFILE; fd++){
