@@ -85,6 +85,9 @@ OBJCOPY = $(TOOLPREFIX)objcopy
 OBJDUMP = $(TOOLPREFIX)objdump
 
 CFLAGS = -Wall -Werror -O -fno-omit-frame-pointer -ggdb
+# [新工具链兼容] GCC16 警告降级为非致命
+CFLAGS += -Wno-error=infinite-recursion -Wno-error=unused-but-set-variable
+CFLAGS += -Wno-error=incompatible-pointer-types
 
 ifdef LAB
 LABUPPER = $(shell echo $(LAB) | tr a-z A-Z)
